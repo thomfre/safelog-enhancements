@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.8
+// @version      0.8.1
 // @description  Make Safelog work like I want to, and fill in flights from Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
@@ -172,7 +172,7 @@ const setNewFlightDefaults = () => {
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
-// A flight from Hours (hours.limanovember.aero, «Log the day»). Hours opens https://www.safelogweb.com/#hours=<payload>,
+// A flight from Hours (hours.limanovember.aero, «Log the day»). Hours opens New flight with #hours=<payload> at the end,
 // where the payload is the flight as JSON (version 1), UTF-8 and base64url. The part after # never leaves the browser.
 // The flight is kept in this tab's sessionStorage until it is saved, «Done» is pressed or it is an hour old, so it
 // survives SafeLog's own page reloads (choosing an aircraft posts the page back). Only what the payload holds is filled
@@ -587,7 +587,6 @@ const fillFromHours = async (stored) => {
     fill.text('FAATEX___D', 'Average altitude (ft)', flight.altitudeAverageFt);
     fill.text('FAATEX___E', 'Max ground speed (kts)', flight.speedMaxKt);
     fill.text('FAATEX___F', 'Average ground speed (kts)', flight.speedAverageKt);
-    fill.text('FAATEX___B', 'Flightbook URL', flight.flightbookUrl);
 
     // Instruction
     fill.text('FAATEX___J', 'Student certificate type', flight.certificate);
