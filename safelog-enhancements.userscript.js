@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.7
-// @description  Make Safelog work like I want to
+// @version      0.8
+// @description  Make Safelog work like I want to, and fill in flights from Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
 // @match        https://www.safelogweb.com/*
@@ -171,6 +171,450 @@ const setNewFlightDefaults = () => {
     }
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// A flight from Hours (hours.limanovember.aero, «Log the day»). Hours opens https://www.safelogweb.com/#hours=<payload>,
+// where the payload is the flight as JSON (version 1), UTF-8 and base64url. The part after # never leaves the browser.
+// The flight is kept in this tab's sessionStorage until it is saved, «Done» is pressed or it is an hour old, so it
+// survives SafeLog's own page reloads (choosing an aircraft posts the page back). Only what the payload holds is filled
+// in; people, airports and aircraft are picked among SafeLog's own quick buttons, and what is not found there is listed
+// for picking by hand. Nothing is saved: Save stays yours.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const HOURS_STORAGE_KEY = 'safelogEnhancements.hoursFlight';
+const HOURS_MAX_AGE_MS = 60 * 60 * 1000;
+// How many times the same flight may be filled in, counting the reloads SafeLog makes on its own
+const HOURS_MAX_FILLS = 4;
+
+const decodeHoursPayload = (text) => {
+    try {
+        const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+        const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+        const flight = JSON.parse(new TextDecoder().decode(bytes));
+        if (!flight || flight.v !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(flight.date || '')) {
+            console.warn('Safelog Enhancements: the flight from Hours is not a version 1 flight');
+            return null;
+        }
+        return flight;
+    } catch (error) {
+        console.warn('Safelog Enhancements: could not read the flight from Hours', error);
+        return null;
+    }
+};
+
+const readStoredFlight = () => {
+    try {
+        const stored = JSON.parse(sessionStorage.getItem(HOURS_STORAGE_KEY) || 'null');
+        if (!stored || !stored.flight) return null;
+        if (Date.now() - stored.received > HOURS_MAX_AGE_MS) {
+            sessionStorage.removeItem(HOURS_STORAGE_KEY);
+            return null;
+        }
+        return stored;
+    } catch {
+        return null;
+    }
+};
+
+const storeFlight = (stored) => {
+    try {
+        sessionStorage.setItem(HOURS_STORAGE_KEY, JSON.stringify(stored));
+    } catch {
+        // Private mode or storage full: the flight is filled in once, without surviving a reload
+    }
+};
+
+const forgetFlight = () => {
+    try {
+        sessionStorage.removeItem(HOURS_STORAGE_KEY);
+    } catch {
+        // Nothing to forget
+    }
+};
+
+// Takes the flight out of the address (so a reload or a bookmark does not bring it back) and keeps it for this tab
+const takeFlightFromAddress = () => {
+    const match = window.location.hash.match(/[#&]hours=([A-Za-z0-9_-]+)/);
+    if (!match) return;
+
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+
+    const flight = decodeHoursPayload(match[1]);
+    if (flight) {
+        storeFlight({ flight, received: Date.now(), fills: 0 });
+    }
+};
+
+const normalised = (text) =>
+    String(text || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+const registrationKey = (text) =>
+    String(text || '')
+        .replace(/[^A-Za-z0-9]/g, '')
+        .toUpperCase();
+
+const field = (name, part) => document.getElementById(`${ID_PREFIX}${name}${part ? `_${part}` : ''}`);
+
+const inputControls = () => pageWindow.InputControls || {};
+
+// Calls InputControls.<type>.<method>(…) as SafeLog's own buttons do; false when the page has no such method
+const callControl = (type, method, ...args) => {
+    const control = inputControls()[type];
+    if (!control || typeof control[method] !== 'function') return false;
+    control[method](...args);
+    return true;
+};
+
+const fireChange = (element) => element.dispatchEvent(new Event('change', { bubbles: true }));
+
+const isShown = (element) => !!element && getComputedStyle(element).display !== 'none' && element.offsetParent !== null;
+
+// The value a quick button gives, found by the button's text, among SafeLog's buttons calling the given setters.
+// People and airports are SafeLog's own ids, so a name or an ICAO code can only be matched where SafeLog shows it.
+const quickButtonValue = (setters, text) => {
+    const wanted = normalised(text);
+    const buttons = Array.from(document.querySelectorAll('a.cacheButtonsButton[data-button-value]'));
+    const found = buttons.find((button) => {
+        const onclick = button.getAttribute('onclick') || '';
+        return setters.some((setter) => onclick.includes(setter)) && normalised(button.textContent) === wanted;
+    });
+    return found ? found.getAttribute('data-button-value') : null;
+};
+
+// The aircraft SafeLog lists for quick picking (the JSON on the registration control), searched for the registration
+const aircraftIdOf = (registration) => {
+    const container = field('ACREG', 'cacheButtonsContainer');
+    const wanted = registrationKey(registration);
+    if (!container || !wanted) return null;
+
+    let configuration;
+    try {
+        configuration = JSON.parse(container.getAttribute('data-recently-used-block-configuration') || 'null');
+    } catch {
+        return null;
+    }
+
+    const seen = new Set();
+    const search = (value) => {
+        if (!value || typeof value !== 'object' || seen.has(value)) return null;
+        seen.add(value);
+        if (value.aircraftid && registrationKey(value.registration) === wanted) return String(value.aircraftid);
+        for (const child of Object.values(value)) {
+            const id = search(child);
+            if (id) return id;
+        }
+        return null;
+    };
+    return search(configuration);
+};
+
+const makeFiller = () => {
+    const filled = [];
+    const missing = [];
+
+    const valueOf = (name) => {
+        const input = field(name, 'txtValue');
+        return input ? input.value : null;
+    };
+
+    const text = (name, label, value) => {
+        if (value === undefined || value === null || value === '') return;
+        const input = field(name, 'txtValue');
+        if (!input) {
+            missing.push(`${label}: no such field`);
+            return;
+        }
+        if (input.value === String(value)) {
+            filled.push(label);
+            return;
+        }
+        if (!callControl('STEXT', 'setValue', `${ID_PREFIX}${name}`, String(value))) {
+            input.value = String(value);
+            fireChange(input);
+        }
+        filled.push(label);
+    };
+
+    // Fields that keep their value in the text box itself (numbers, money and durations) and react to its change
+    const typed = (name, label, value, type) => {
+        if (value === undefined || value === null || value === '') return;
+        const input = field(name, 'txtValue');
+        if (!input) {
+            missing.push(`${label}: no such field`);
+            return;
+        }
+        if (input.value !== String(value)) {
+            if (!(type && callControl(type, 'setValue', `${ID_PREFIX}${name}`, String(value)))) {
+                input.value = String(value);
+                fireChange(input);
+            }
+        }
+        filled.push(label);
+    };
+
+    const bool = (name, label, value) => {
+        if (typeof value !== 'boolean') return;
+        const checkbox = field(name, 'chkValue');
+        if (!checkbox) {
+            missing.push(`${label}: no such field`);
+            return;
+        }
+        if (checkbox.checked !== value) {
+            checkbox.click();
+            if (checkbox.checked !== value) {
+                checkbox.checked = value;
+                fireChange(checkbox);
+            }
+        }
+        filled.push(label);
+    };
+
+    const time = (name, label, value) => {
+        const match = /^(\d{1,2}):(\d{2})$/.exec(value || '');
+        if (!match) return;
+        const hours = match[1].padStart(2, '0');
+        const minutes = match[2];
+
+        const hourList = field(name, 'lstHH');
+        const minuteList = field(name, 'lstMM');
+        const textBox = field(name, 'txtHHMM');
+        const listsHave = (list, wanted) => !!list && Array.from(list.options).some((option) => option.value === wanted);
+
+        if (isShown(textBox) || !listsHave(hourList, hours) || !listsHave(minuteList, minutes)) {
+            if (!textBox) {
+                missing.push(`${label}: no such field`);
+                return;
+            }
+            textBox.value = `${hours}:${minutes}`;
+            fireChange(textBox);
+        } else {
+            hourList.value = hours;
+            minuteList.value = minutes;
+            fireChange(hourList);
+            fireChange(minuteList);
+        }
+        filled.push(label);
+    };
+
+    const person = (name, label, value) => {
+        if (!value) return;
+        const id = quickButtonValue(['InputControls.PERSON.setValue'], value);
+        if (!id) {
+            missing.push(`${label}: ${value} (not among SafeLog's quick buttons, pick by hand)`);
+            return;
+        }
+        if (valueOf(name) !== id) callControl('PERSON', 'setValue', `${ID_PREFIX}${name}`, id);
+        filled.push(label);
+    };
+
+    const airportId = (icao) => quickButtonValue(['InputControls.AIRPORT.setValue', 'InputControls.ROUTEVIA.addValue'], icao);
+
+    const airport = (name, label, value) => {
+        if (!value) return;
+        const id = airportId(value);
+        if (!id) {
+            missing.push(`${label}: ${value} (not among SafeLog's quick buttons, pick by hand)`);
+            return;
+        }
+        if (valueOf(name) !== id) callControl('AIRPORT', 'setValue', `${ID_PREFIX}${name}`, id);
+        filled.push(label);
+    };
+
+    const via = (list) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        // Only added on an empty Via, so a reload does not add the same airports twice
+        const already = valueOf('ROUTEVIA');
+        list.forEach((icao) => {
+            const id = airportId(icao);
+            if (!id) {
+                missing.push(`Via: ${icao} (not among SafeLog's quick buttons, pick by hand)`);
+                return;
+            }
+            if (!already) callControl('ROUTEVIA', 'addValue', `${ID_PREFIX}ROUTEVIA`, id);
+        });
+        filled.push('Via');
+    };
+
+    const capacity = (value) => {
+        if (!value) return;
+        const list = field('HOLDERSOPERATINGCAPACITY', 'lstValue');
+        const option = list && Array.from(list.options).find((o) => normalised(o.textContent) === normalised(value));
+        if (!option) {
+            missing.push(`Holder's operating capacity: ${value} (not in the list)`);
+            return;
+        }
+        if (list.value !== option.value && !callControl('FIELDOPTIONSFIELD', 'setValue', `${ID_PREFIX}HOLDERSOPERATINGCAPACITY`, option.value)) {
+            list.value = option.value;
+            fireChange(list);
+        }
+        filled.push("Holder's operating capacity");
+    };
+
+    return { filled, missing, valueOf, text, typed, bool, time, person, airport, via, capacity };
+};
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const showHoursPanel = (flight, filled, missing) => {
+    document.getElementById('hours-flight-panel')?.remove();
+
+    addStyle(`
+        #hours-flight-panel { position: fixed; right: 16px; bottom: 16px; z-index: 100000; width: 360px; max-height: 60vh;
+            overflow: auto; background: #fff; color: #222; border: 1px solid #bbb; border-radius: 8px; padding: 12px 14px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); font: 13px/1.4 system-ui, sans-serif; }
+        #hours-flight-panel h3 { margin: 0 0 6px; font-size: 14px; }
+        #hours-flight-panel ul { margin: 4px 0 8px; padding-left: 18px; }
+        #hours-flight-panel .hours-missing { color: #9a3b00; }
+        #hours-flight-panel button { margin: 4px 6px 0 0; padding: 4px 10px; cursor: pointer; }
+        #hours-flight-panel a { word-break: break-all; }
+    `);
+
+    const panel = document.createElement('div');
+    panel.id = 'hours-flight-panel';
+
+    const heading = document.createElement('h3');
+    const route = [flight.from, ...(flight.via || []), flight.to].filter(Boolean).join(' – ');
+    heading.textContent = `From Hours: ${[flight.date, flight.registration, route].filter(Boolean).join(', ')}`;
+    panel.appendChild(heading);
+
+    const list = (title, items, className) => {
+        if (items.length === 0) return;
+        const caption = document.createElement('div');
+        caption.textContent = title;
+        if (className) caption.className = className;
+        panel.appendChild(caption);
+        const ul = document.createElement('ul');
+        items.forEach((item) => {
+            const li = document.createElement('li');
+            li.textContent = item;
+            if (className) li.className = className;
+            ul.appendChild(li);
+        });
+        panel.appendChild(ul);
+    };
+
+    list(`Filled in (${filled.length}), check before saving:`, [filled.join(', ')]);
+    list('Not filled in:', missing, 'hours-missing');
+
+    // The links go in SafeLog's «Links» free text by hand: that control is drawn by SafeLog's own script
+    if (Array.isArray(flight.links) && flight.links.length > 0) {
+        list('Links for the Links field:', flight.links);
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.textContent = 'Copy the links';
+        copy.addEventListener('click', () => navigator.clipboard?.writeText(flight.links.join('\n')));
+        panel.appendChild(copy);
+    }
+
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.textContent = 'Done';
+    done.title = 'Forget the flight from Hours in this tab';
+    done.addEventListener('click', () => {
+        forgetFlight();
+        panel.remove();
+    });
+    panel.appendChild(done);
+
+    document.body.appendChild(panel);
+};
+
+const fillFromHours = async (stored) => {
+    const flight = stored.flight;
+    stored.fills = (stored.fills || 0) + 1;
+    storeFlight(stored);
+
+    // Saving ends it, so «On Save, start a new flight» gets an empty form
+    field('cmdSave')?.addEventListener('click', forgetFlight);
+
+    const fill = makeFiller();
+
+    // The date first and then the aircraft, since choosing an aircraft may post the page back; after the reload the
+    // flight is filled in again, and what already has its value is left alone
+    if (flight.date && fill.valueOf('FLIGHTDATE') !== flight.date) {
+        callControl('DATE', 'setValue', `${ID_PREFIX}FLIGHTDATE`, flight.date);
+    }
+    if (flight.date) fill.filled.push('Date');
+
+    if (flight.registration) {
+        const id = aircraftIdOf(flight.registration);
+        if (!id) {
+            fill.missing.push(`Registration: ${flight.registration} (not among SafeLog's aircraft, pick by hand)`);
+        } else {
+            if (fill.valueOf('ACREG') !== id) {
+                callControl('ACREGISTRATION', 'setValue', `${ID_PREFIX}ACREG`, id);
+                await wait(1500);
+            }
+            fill.filled.push('Registration');
+        }
+    }
+
+    fill.capacity(flight.capacity);
+    fill.person('FAACREW___N', 'Student', flight.student);
+    fill.person('FAACREW___I', 'Passenger front', flight.passengerFront);
+
+    fill.airport('DEPARTUREAIRPORT', 'Departure', flight.from);
+    fill.via(flight.via);
+    fill.airport('ARRIVALAIRPORT', 'Arrival', flight.to);
+    await wait(200);
+
+    fill.time('DEPARTURETIME', 'Departure time', flight.takeoff);
+    fill.time('ARRIVALTIME', 'Arrival time', flight.landing);
+    // SafeLog may work out the total from the times, so the total (block time) is set after them
+    await wait(400);
+    fill.typed('TOTALFLIGHTTIME', 'Total flight time', flight.total);
+
+    fill.typed('DAYTAKEOFFS', 'Day T-O', flight.dayTakeoffs, 'POSINTEGER');
+    fill.typed('DAYLANDINGS', 'Day Ldg', flight.dayLandings, 'POSINTEGER');
+    fill.typed('NIGHTTAKEOFFS', 'Night T-O', flight.nightTakeoffs, 'POSINTEGER');
+    fill.typed('NIGHTLANDINGS', 'Night Ldg', flight.nightLandings, 'POSINTEGER');
+    fill.typed('NUMVISUALAPPROACHES', 'Non-instrument approaches', flight.visualApproaches, 'POSINTEGER');
+
+    fill.typed('NIGHTTIME', 'Night', flight.night);
+    fill.typed('FAATPF___A', 'PIC', flight.pic);
+    fill.typed('INSTRUCTORFLYING', 'Instructor flying', flight.instructor);
+
+    fill.bool('FAABOOL___B', 'Training', flight.training);
+    fill.bool('FAABOOL___H', 'Gavekorttur', flight.giftCard);
+    fill.bool('FAABOOL___I', 'Right seat', flight.rightSeat);
+    fill.bool('FAABOOL___M', 'No rental fee', flight.noRentalFee);
+
+    // Flight data, from the track as Makani works it out
+    fill.typed('FAAMONEY___W', 'Track distance (nm)', flight.distanceNm);
+    fill.text('FAATEX___C', 'Max altitude (ft)', flight.altitudeMaxFt);
+    fill.text('FAATEX___D', 'Average altitude (ft)', flight.altitudeAverageFt);
+    fill.text('FAATEX___E', 'Max ground speed (kts)', flight.speedMaxKt);
+    fill.text('FAATEX___F', 'Average ground speed (kts)', flight.speedAverageKt);
+    fill.text('FAATEX___B', 'Flightbook URL', flight.flightbookUrl);
+
+    // Instruction
+    fill.text('FAATEX___J', 'Student certificate type', flight.certificate);
+    fill.text('FAATEX___M', 'Student course', flight.course);
+    fill.text('FAATEX___K', 'Student lesson', flight.lesson);
+    fill.text('FAATEX___L', 'Operating school', flight.school);
+    fill.typed('FAAMONEY___B', 'Amount earned', flight.amountEarned);
+
+    showHoursPanel(flight, fill.filled, fill.missing);
+    console.log('Safelog Enhancements: filled in the flight from Hours', { filled: fill.filled, missing: fill.missing });
+};
+
+// SafeLog's own link to «New flight», from its menu
+const newFlightLink = () => Array.from(document.querySelectorAll('a[href]')).find((a) => /(^|\/)SingleFlight\.aspx$/i.test(a.getAttribute('href') || ''));
+
+// On a page without the flight form, a flight waiting from Hours is taken to SafeLog's «New flight». Not on the flight
+// page itself, where the form may simply not be drawn yet (whenFormIsReady waits for it).
+const goToNewFlight = () => {
+    if (window.top !== window.self || !readStoredFlight()) return;
+    if (document.getElementById(FORM_TABLE_ID) || /SingleFlight\.aspx$/i.test(window.location.pathname)) return;
+
+    const link = newFlightLink();
+    if (link) {
+        window.location.href = link.href;
+    }
+};
+
 const enhance = () => {
     console.log('Safelog Enhancements: form found, doing work');
 
@@ -179,6 +623,20 @@ const enhance = () => {
 
     if (isNewFlight()) {
         setNewFlightDefaults();
+
+        const stored = readStoredFlight();
+        if (stored) {
+            if (stored.fills >= HOURS_MAX_FILLS) {
+                console.warn('Safelog Enhancements: the flight from Hours has been filled in enough times; not again');
+                forgetFlight();
+            } else {
+                fillFromHours(stored);
+            }
+        }
+    } else if (readStoredFlight()) {
+        // An existing flight is open: go to a new one for the flight from Hours
+        const link = newFlightLink();
+        if (link) window.location.href = link.href;
     }
 };
 
@@ -206,6 +664,15 @@ const whenFormIsReady = (callback, timeoutMs = 15000) => {
     'use strict';
 
     console.log('Starting Safelog Enhancements');
+
+    takeFlightFromAddress();
+
+    // Hours opens SafeLog's front page; once that page is there, a waiting flight is taken to «New flight»
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => setTimeout(goToNewFlight, 500));
+    } else {
+        setTimeout(goToNewFlight, 500);
+    }
 
     whenFormIsReady(enhance);
 })();
