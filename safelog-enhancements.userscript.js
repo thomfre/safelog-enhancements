@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.9.0
+// @version      0.10.0
 // @description  Make Safelog work like I want to, and fill in flights from Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
@@ -452,12 +452,47 @@ const makeFiller = () => {
         filled.push("Holder's operating capacity");
     };
 
-    return { filled, missing, valueOf, text, typed, bool, time, person, airport, via, capacity };
+    // SafeLog's free texts (ETCTEXT: Comments, Weather Conditions, Links …) through its own InputControls.ETCTEXT.setText,
+    // which keeps the JSON that is posted and shows the text's row; a text already there and different is left alone.
+    // true when it was filled
+    const freeText = (typeId, label, value) => {
+        const wanted = typeof value === 'string' ? value.trim() : '';
+        if (!wanted) return false;
+        const container = field('ETCTEXT');
+        const control = inputControls().ETCTEXT;
+        if (!container || !control || typeof control.getList !== 'function' || typeof control.setText !== 'function') {
+            missing.push(`${label}: SafeLog's free text was not found, copy it from below`);
+            return false;
+        }
+        const item = (control.getList(container) || []).find((x) => x.typeId === typeId);
+        if (!item) {
+            missing.push(`${label}: no such free text in SafeLog, copy it from below`);
+            return false;
+        }
+        const now = (item.text || '').trim();
+        if (now && now !== wanted) {
+            missing.push(`${label}: SafeLog has another text there, left as it is (copy it from below)`);
+            return false;
+        }
+        if (now !== wanted) {
+            control.setText(container, typeId, wanted);
+            try {
+                if (typeof control.updateAvailableWidth === 'function') control.updateAvailableWidth(container);
+            } catch {
+                // Only the textarea's size
+            }
+        }
+        filled.push(label);
+        return true;
+    };
+
+    return { filled, missing, valueOf, text, typed, bool, time, person, airport, via, capacity, freeText };
 };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const showHoursPanel = (flight, filled, missing) => {
+// freeTexts: the free texts filled in ({ links, weather }), so the panel only offers to copy those that were not
+const showHoursPanel = (flight, filled, missing, freeTexts = {}) => {
     document.getElementById('hours-flight-panel')?.remove();
 
     addStyle(`
@@ -500,8 +535,9 @@ const showHoursPanel = (flight, filled, missing) => {
     list(`Filled in (${filled.length}), check before saving:`, [filled.join(', ')]);
     list('Not filled in:', missing, 'hours-missing');
 
-    // The links go in SafeLog's «Links» free text by hand: that control is drawn by SafeLog's own script
-    if (Array.isArray(flight.links) && flight.links.length > 0) {
+    // The links and the METARs go in SafeLog's free texts (0.10: filled in through its own control); to copy here only
+    // when that did not work
+    if (Array.isArray(flight.links) && flight.links.length > 0 && !freeTexts.links) {
         list('Links for the Links field:', flight.links);
         const copy = document.createElement('button');
         copy.type = 'button';
@@ -510,8 +546,7 @@ const showHoursPanel = (flight, filled, missing) => {
         panel.appendChild(copy);
     }
 
-    // The METARs (Hours 2.252.0) go in the free text «Weather Conditions» by hand, for the same reason
-    if (typeof flight.weather === 'string' && flight.weather.trim()) {
+    if (typeof flight.weather === 'string' && flight.weather.trim() && !freeTexts.weather) {
         const caption = document.createElement('div');
         caption.textContent = 'METARs for Weather Conditions:';
         panel.appendChild(caption);
@@ -604,6 +639,8 @@ const fillFromHours = async (stored) => {
     fill.text('FAATEX___D', 'Average altitude (ft)', flight.altitudeAverageFt);
     fill.text('FAATEX___E', 'Max ground speed (kts)', flight.speedMaxKt);
     fill.text('FAATEX___F', 'Average ground speed (kts)', flight.speedAverageKt);
+    // Squawks (Hours 2.253.0): the codes as the logbook writes them, «4114, 7000»
+    fill.text('FAATEX___H', 'Squawks', Array.isArray(flight.squawks) && flight.squawks.length > 0 ? flight.squawks.join(', ') : undefined);
 
     // Instruction
     fill.text('FAATEX___J', 'Student certificate type', flight.certificate);
@@ -612,7 +649,13 @@ const fillFromHours = async (stored) => {
     fill.text('FAATEX___L', 'Operating school', flight.school);
     fill.typed('FAAMONEY___B', 'Amount earned', flight.amountEarned);
 
-    showHoursPanel(flight, fill.filled, fill.missing);
+    // The free texts: Weather Conditions (type 4) and Links (type 8, SafeLog's «Instrument Approaches»)
+    const freeTexts = {
+        weather: fill.freeText(4, 'Weather Conditions', flight.weather),
+        links: fill.freeText(8, 'Links', Array.isArray(flight.links) ? flight.links.join('\n') : undefined)
+    };
+
+    showHoursPanel(flight, fill.filled, fill.missing, freeTexts);
     console.log('Safelog Enhancements: filled in the flight from Hours', { filled: fill.filled, missing: fill.missing });
 };
 
