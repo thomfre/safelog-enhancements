@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.8.1
+// @version      0.9.0
 // @description  Make Safelog work like I want to, and fill in flights from Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
@@ -469,6 +469,8 @@ const showHoursPanel = (flight, filled, missing) => {
         #hours-flight-panel .hours-missing { color: #9a3b00; }
         #hours-flight-panel button { margin: 4px 6px 0 0; padding: 4px 10px; cursor: pointer; }
         #hours-flight-panel a { word-break: break-all; }
+        #hours-flight-panel pre { margin: 4px 0 4px; padding: 6px 8px; background: #f4f4f4; border-radius: 4px;
+            white-space: pre-wrap; word-break: break-word; font: 11px/1.35 ui-monospace, monospace; }
     `);
 
     const panel = document.createElement('div');
@@ -505,6 +507,21 @@ const showHoursPanel = (flight, filled, missing) => {
         copy.type = 'button';
         copy.textContent = 'Copy the links';
         copy.addEventListener('click', () => navigator.clipboard?.writeText(flight.links.join('\n')));
+        panel.appendChild(copy);
+    }
+
+    // The METARs (Hours 2.252.0) go in the free text «Weather Conditions» by hand, for the same reason
+    if (typeof flight.weather === 'string' && flight.weather.trim()) {
+        const caption = document.createElement('div');
+        caption.textContent = 'METARs for Weather Conditions:';
+        panel.appendChild(caption);
+        const pre = document.createElement('pre');
+        pre.textContent = flight.weather;
+        panel.appendChild(pre);
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.textContent = 'Copy the METARs';
+        copy.addEventListener('click', () => navigator.clipboard?.writeText(flight.weather));
         panel.appendChild(copy);
     }
 

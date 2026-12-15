@@ -14,5 +14,6 @@ and ground speed) and the instruction fields (certificate, course, lesson, schoo
 
 People, airports and aircraft are SafeLog's own ids, so they are picked among SafeLog's quick buttons by name, ICAO code
 and registration; what is not found there is listed in a small panel for picking by hand, together with the links for
-the Links field. Nothing is saved: check the form and press Save. The flight is forgotten when the form is saved, when
+the Links field and (0.9) the METARs for Weather Conditions, each with a button to copy them (both are SafeLog's free
+text, which its own script draws, so they are pasted by hand). Nothing is saved: check the form and press Save. The flight is forgotten when the form is saved, when
 «Done» is pressed in the panel, or after an hour. The payload's fields are described in Hours' `docs/tracks.md`.
