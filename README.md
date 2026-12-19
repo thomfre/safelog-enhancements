@@ -2,7 +2,7 @@
 
 My personal Tampermonkey script to make Safelog behave a bit more like I want it to.
 
-## Flights from Hours (0.8, 0.10)
+## Flights from Hours (0.8, 0.10, 0.11)
 
 Hours (hours.limanovember.aero, «Log the day») opens New flight, `https://www.safelogweb.com/logbook/SingleFlight.aspx#hours=<payload>`, where the payload is
 the flight as JSON (version 1), UTF-8 and base64url without padding. The script takes it out of the address at once
@@ -19,3 +19,11 @@ METARs and the squawks are filled in too: the links (Links, SafeLog's «Instrume
 Conditions) through SafeLog's own free text control (`InputControls.ETCTEXT.setText`), never over a text already
 there; the squawks in Squawks, «4114, 7000». Nothing is saved: check the form and press Save. The flight is forgotten when the form is saved, when
 «Done» is pressed in the panel, or after an hour. The payload's fields are described in Hours' `docs/tracks.md`.
+
+Since 0.11 the approaches are filled in too, when the payload has `approaches` (`[{ airport, runway, goAround, count }]`,
+from the flight's approaches in FlySto): «Approach details» gets one approach of the VFR type for each, with SafeLog's
+own airport (picked by ICAO code among its quick buttons, as the departure and arrival are), the runway (SafeLog's own
+runway where it knows the airport's runways, else as text) and Go Around, set the way SafeLog's own dialog sets them
+(`Global_IAPs`, `putApproachesAsXml` and `ApproachesEdit_updateControlsOnFlightForm` in its `InputControls/IAP/IAP.js`),
+which also sets the Non-Instrument count. Approach details already on the form (an airport, a runway, a note or a flag)
+are left as they are.

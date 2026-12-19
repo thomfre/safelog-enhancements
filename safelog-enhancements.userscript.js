@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.10.0
+// @version      0.11.0
 // @description  Make Safelog work like I want to, and fill in flights from Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
@@ -486,7 +486,68 @@ const makeFiller = () => {
         return true;
     };
 
-    return { filled, missing, valueOf, text, typed, bool, time, person, airport, via, capacity, freeText };
+    // The approaches (0.11): Approach details filled in as SafeLog's own dialog fills them (assets/safelog/InputControls/
+    // IAP/IAP.js): one approach of the VFR type for each, with its airport, its runway and Go Around, put in Global_IAPs,
+    // then putApproachesAsXml (the hidden field that is saved) and ApproachesEdit_updateControlsOnFlightForm (which also
+    // sets the Non-Instrument count). list: [{ airport (ICAO), runway, goAround, count }]. Approach details already there
+    // (an airport, a runway, a note or a flag on any of them) are left as they are, so a reload or your own work is kept.
+    const approaches = async (list) => {
+        if (!Array.isArray(list) || list.length === 0) return false;
+        const page = pageWindow;
+        const needed = ['IAP', 'putApproachesAsXml', 'ApproachesEdit_updateControlsOnFlightForm'];
+        if (needed.some((name) => typeof page[name] !== 'function')) {
+            missing.push("Approaches: SafeLog's approach details were not found, fill them in by hand");
+            return false;
+        }
+        const current = Array.isArray(page.Global_IAPs) ? Array.from(page.Global_IAPs) : [];
+        if (typeof page.ApproachesEdit_hasDetails === 'function' && current.some((iap) => page.ApproachesEdit_hasDetails(iap))) {
+            filled.push('Approaches (details already there, left as they are)');
+            return true;
+        }
+        const types = Array.isArray(page.Global_IAPTypes) ? Array.from(page.Global_IAPTypes) : [];
+        const visual = Number(page.Global_DefaultVisualIAPTypeId) || Number(types.find((t) => t && t.iaptype === 'VFR')?.iaptypeid) || 0;
+        if (!visual) {
+            missing.push('Approaches: SafeLog has no VFR approach type, fill them in by hand');
+            return false;
+        }
+        const made = [];
+        const notFound = new Set();
+        list.forEach((a) => {
+            const count = Math.max(1, Math.min(99, Number.parseInt(a && a.count, 10) || 1));
+            const airportid = a && a.airport ? Number(airportId(a.airport)) || 0 : 0;
+            if (a && a.airport && !airportid) notFound.add(a.airport);
+            for (let i = 0; i < count && made.length < 99; i++) {
+                const iap = new page.IAP(visual);
+                iap.airportid = airportid;
+                iap.isgoaround = !!(a && a.goAround);
+                made.push({ iap, runway: a && a.runway ? String(a.runway).trim().substring(0, 25) : '' });
+            }
+        });
+        notFound.forEach((icao) => missing.push(`Approaches: ${icao} is not among SafeLog's quick buttons, so its approaches have no airport (pick it in Approach details)`));
+        // SafeLog's airports with their runways, so the runway is SafeLog's own (its id) where it knows it
+        if (typeof page.ApproachesEdit_loadAirports === 'function') {
+            try {
+                await page.ApproachesEdit_loadAirports(made.map((m) => m.iap));
+            } catch {
+                // The runway is then kept as text
+            }
+        }
+        made.forEach(({ iap, runway }) => {
+            if (!runway) return;
+            if (typeof page.ApproachesEdit_setRunwayText === 'function') page.ApproachesEdit_setRunwayText(iap, runway);
+            else iap.rwyi = runway;
+        });
+        // The list made in the page's own world, as SafeLog's functions expect it
+        const iaps = page.JSON.parse('[]');
+        made.forEach(({ iap }) => iaps.push(iap));
+        page.Global_IAPs = iaps;
+        page.putApproachesAsXml();
+        page.ApproachesEdit_updateControlsOnFlightForm();
+        filled.push(`Approaches (${made.length})`);
+        return true;
+    };
+
+    return { filled, missing, valueOf, text, typed, bool, time, person, airport, via, capacity, freeText, approaches };
 };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -623,6 +684,10 @@ const fillFromHours = async (stored) => {
     fill.typed('NIGHTTAKEOFFS', 'Night T-O', flight.nightTakeoffs, 'POSINTEGER');
     fill.typed('NIGHTLANDINGS', 'Night Ldg', flight.nightLandings, 'POSINTEGER');
     fill.typed('NUMVISUALAPPROACHES', 'Non-instrument approaches', flight.visualApproaches, 'POSINTEGER');
+    // The approaches with their airport, runway and Go Around (0.11), after the airports (SafeLog's runways come from the
+    // flight's airports); they set the Non-Instrument count themselves
+    await wait(200);
+    await fill.approaches(flight.approaches);
 
     fill.typed('NIGHTTIME', 'Night', flight.night);
     fill.typed('FAATPF___A', 'PIC', flight.pic);
