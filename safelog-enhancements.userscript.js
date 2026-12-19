@@ -35,6 +35,16 @@ const NOTE_TEXTS = [
     { key: 'aircraftProblem', typeId: 7, label: 'Aircraft / System Problem' }
 ];
 
+// The times from the kneeboard's timers in Hours (0.14): the payload's key, the name in the panel, and the labels of
+// SafeLog's control, most exact first. SafeLog's ids for these controls are not known here, so each is found by its
+// visible label in the flight form (inputByLabel), never by a guessed id; when it is not found the panel says to fill it
+// in by hand, with the time.
+const LABELLED_TIMES = [
+    { key: 'crossCountry', name: 'Cross country', labels: ['Cross Country'] },
+    { key: 'instrumentActual', name: 'Instrument flying', labels: ['Instrument Flying', 'Instrument'] },
+    { key: 'instrumentSim', name: 'Simulated instrument instruction', labels: ['Simulated instrument instruction'] }
+];
+
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
 const addStyle = (css) => {
@@ -318,6 +328,62 @@ const aircraftIdOf = (registration) => {
     return search(configuration);
 };
 
+// A control's label as shown, compared whole and case-insensitively: the spaces made one, a trailing colon or asterisk
+// left out («Cross Country:» is «cross country»)
+const labelText = (element) => normalised(element.textContent).replace(/[\s:*]+$/, '');
+
+// The inputs a time can be typed in: not hidden, not a checkbox, a radio or a button
+const isTextInput = (input) =>
+    !['hidden', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file'].includes(String(input.getAttribute('type') || 'text').toLowerCase());
+
+// The one text input of a part of the form, or null when there is none or more than one (SafeLog's own text boxes end
+// in _txtValue: when there are several inputs, only those count)
+const onlyInput = (root) => {
+    if (!root) return null;
+    const inputs = Array.from(root.querySelectorAll('input')).filter(isTextInput);
+    const own = inputs.filter((input) => /_txtValue$/.test(input.id || ''));
+    const list = own.length > 0 ? own : inputs;
+    return list.length === 1 ? list[0] : null;
+};
+
+// The input a label belongs to, only in its own form row: the input the label is for; else the one input of SafeLog's
+// field box around it (div[FieldName], as its own scripts find the controls); else the one input of its table row; else,
+// in a row of several fields, the one input of the cell right after the label's. null when that is not one input.
+const inputForLabel = (label) => {
+    const form = document.getElementById(FORM_TABLE_ID);
+    const inForm = (input) => (input && form && form.contains(input) && isTextInput(input) ? input : null);
+    const forId = label.tagName === 'LABEL' ? label.getAttribute('for') : null;
+    if (forId) return inForm(document.getElementById(forId));
+    const box = label.closest('[FieldName]');
+    const inBox = inForm(onlyInput(box));
+    if (inBox) return inBox;
+    const row = label.closest('tr');
+    if (!row) return null;
+    const inRow = inForm(onlyInput(row));
+    if (inRow) return inRow;
+    const cell = label.closest('td, th');
+    return cell && row.contains(cell) ? inForm(onlyInput(cell.nextElementSibling)) : null;
+};
+
+// The input of the control whose visible label is one of these (whole, case-insensitive), tried in order; only when the
+// label leads to exactly one input in the flight form, never a guess
+const inputByLabel = (labels) => {
+    const form = document.getElementById(FORM_TABLE_ID);
+    if (!form) return null;
+    const elements = Array.from(form.querySelectorAll('label, span, td, th, div, a'));
+    for (const wanted of labels.map(normalised)) {
+        const found = new Set();
+        elements.forEach((element) => {
+            if (labelText(element) !== wanted) return;
+            const input = inputForLabel(element);
+            if (input) found.add(input);
+        });
+        if (found.size === 1) return Array.from(found)[0];
+        if (found.size > 1) return null;
+    }
+    return null;
+};
+
 const makeFiller = () => {
     const filled = [];
     const missing = [];
@@ -443,6 +509,28 @@ const makeFiller = () => {
             if (!already) callControl('ROUTEVIA', 'addValue', `${ID_PREFIX}ROUTEVIA`, id);
         });
         filled.push('Via');
+    };
+
+    // A time found by its label (0.14: the kneeboard's timers); a control not found is left to be filled in by hand,
+    // and the panel says so with the time
+    const labelledTime = (name, labels, value) => {
+        if (!/^\d{1,3}:\d{2}$/.test(String(value || ''))) return false;
+        const input = inputByLabel(labels);
+        if (!input) {
+            missing.push(`Fill in by hand: ${name} ${value}`);
+            return false;
+        }
+        const own = new RegExp(`^${ID_PREFIX}(.+)_txtValue$`).exec(input.id || '');
+        if (own) {
+            typed(own[1], name, value);
+            return true;
+        }
+        if (input.value !== String(value)) {
+            input.value = String(value);
+            fireChange(input);
+        }
+        filled.push(name);
+        return true;
     };
 
     const capacity = (value) => {
@@ -593,6 +681,7 @@ const makeFiller = () => {
         airport,
         via,
         capacity,
+        labelledTime,
         freeText,
         approaches,
         approachLines,
@@ -603,6 +692,9 @@ const makeFiller = () => {
 };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The kneeboard's timers (0.14): Cross Country, Instrument Flying and Simulated instrument instruction, each by its label
+const fillLabelledTimes = (fill, flight) => LABELLED_TIMES.forEach(({ key, name, labels }) => fill.labelledTime(name, labels, flight[key]));
 
 // freeTexts: the free texts filled in ({ links, weather }), so the panel only offers to copy those that were not;
 // approaches (0.13): { lines, kept }, the approaches filled in (or, kept, those from Hours left out), shown before saving
@@ -768,6 +860,7 @@ const fillFromHours = async (stored) => {
     fill.typed('NIGHTTIME', 'Night', flight.night);
     fill.typed('FAATPF___A', 'PIC', flight.pic);
     fill.typed('INSTRUCTORFLYING', 'Instructor flying', flight.instructor);
+    fillLabelledTimes(fill, flight);
 
     fill.bool('FAABOOL___B', 'Training', flight.training);
     fill.bool('FAABOOL___H', 'Gavekorttur', flight.giftCard);
