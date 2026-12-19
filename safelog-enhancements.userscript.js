@@ -499,6 +499,14 @@ const makeFiller = () => {
     // then putApproachesAsXml (the hidden field that is saved) and ApproachesEdit_updateControlsOnFlightForm (which also
     // sets the Non-Instrument count). list: [{ airport (ICAO), runway, goAround, count }]. Approach details already there
     // (an airport, a runway, a note or a flag on any of them) are left as they are, so a reload or your own work is kept.
+    // 0.13: what was filled in is kept in approachLines for the panel, grouped as the logbook writes them («3 VFR 31
+    // ENHD», «VFR 31 ENHD Go Around»), an airport not found named on its line; approachesKept is true when the details
+    // already there were left, and approachLines are then the approaches from Hours that were not put in.
+    const approachLines = [];
+    let approachesKept = false;
+    // One line as the logbook writes it: the count when more than one, the type, the runway, the airport, Go Around
+    const approachLine = (count, type, runway, airport, goAround) =>
+        [count > 1 ? String(count) : '', type, runway, airport, goAround ? 'Go Around' : ''].filter(Boolean).join(' ');
     const approaches = async (list) => {
         if (!Array.isArray(list) || list.length === 0) return false;
         const page = pageWindow;
@@ -510,6 +518,13 @@ const makeFiller = () => {
         const current = Array.isArray(page.Global_IAPs) ? Array.from(page.Global_IAPs) : [];
         if (typeof page.ApproachesEdit_hasDetails === 'function' && current.some((iap) => page.ApproachesEdit_hasDetails(iap))) {
             filled.push('Approaches (details already there, left as they are)');
+            approachesKept = true;
+            list.forEach((a) => {
+                if (!a) return;
+                const count = Math.max(1, Math.min(99, Number.parseInt(a.count, 10) || 1));
+                const airport = String(a.airport || '').trim();
+                approachLines.push(approachLine(count, 'VFR', String(a.runway || '').trim(), airport.toUpperCase(), !!a.goAround));
+            });
             return true;
         }
         const types = Array.isArray(page.Global_IAPTypes) ? Array.from(page.Global_IAPTypes) : [];
@@ -520,18 +535,29 @@ const makeFiller = () => {
         }
         const made = [];
         const notFound = new Set();
+        // The type's name as SafeLog has it, for the panel's lines
+        const typeName = String(types.find((t) => t && Number(t.iaptypeid) === visual)?.iaptype || '').trim() || 'VFR';
         list.forEach((a) => {
             const count = Math.max(1, Math.min(99, Number.parseInt(a && a.count, 10) || 1));
             const airportid = a && a.airport ? Number(airportId(a.airport)) || 0 : 0;
             if (a && a.airport && !airportid) notFound.add(a.airport);
+            const runway = a && a.runway ? String(a.runway).trim().substring(0, 25) : '';
+            const before = made.length;
             for (let i = 0; i < count && made.length < 99; i++) {
                 const iap = new page.IAP(visual);
                 iap.airportid = airportid;
                 iap.isgoaround = !!(a && a.goAround);
-                made.push({ iap, runway: a && a.runway ? String(a.runway).trim().substring(0, 25) : '' });
+                made.push({ iap, runway });
+            }
+            if (made.length > before) {
+                const airport = a && a.airport ? String(a.airport).trim().toUpperCase() : '';
+                const line = approachLine(made.length - before, typeName, runway, airport, !!(a && a.goAround));
+                approachLines.push(airport && !airportid ? `${line} (${airport} not found in SafeLog: no airport)` : line);
             }
         });
-        notFound.forEach((icao) => missing.push(`Approaches: ${icao} is not among SafeLog's quick buttons, so its approaches have no airport (pick it in Approach details)`));
+        notFound.forEach((icao) =>
+            missing.push(`Approaches: ${icao} is not among SafeLog's quick buttons, so its approaches have no airport (pick it in Approach details)`)
+        );
         // SafeLog's airports with their runways, so the runway is SafeLog's own (its id) where it knows it
         if (typeof page.ApproachesEdit_loadAirports === 'function') {
             try {
@@ -555,13 +581,32 @@ const makeFiller = () => {
         return true;
     };
 
-    return { filled, missing, valueOf, text, typed, bool, time, person, airport, via, capacity, freeText, approaches };
+    return {
+        filled,
+        missing,
+        valueOf,
+        text,
+        typed,
+        bool,
+        time,
+        person,
+        airport,
+        via,
+        capacity,
+        freeText,
+        approaches,
+        approachLines,
+        get approachesKept() {
+            return approachesKept;
+        }
+    };
 };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// freeTexts: the free texts filled in ({ links, weather }), so the panel only offers to copy those that were not
-const showHoursPanel = (flight, filled, missing, freeTexts = {}) => {
+// freeTexts: the free texts filled in ({ links, weather }), so the panel only offers to copy those that were not;
+// approaches (0.13): { lines, kept }, the approaches filled in (or, kept, those from Hours left out), shown before saving
+const showHoursPanel = (flight, filled, missing, freeTexts = {}, approaches = { lines: [], kept: false }) => {
     document.getElementById('hours-flight-panel')?.remove();
 
     addStyle(`
@@ -603,6 +648,12 @@ const showHoursPanel = (flight, filled, missing, freeTexts = {}) => {
 
     list(`Filled in (${filled.length}), check before saving:`, [filled.join(', ')]);
     list('Not filled in:', missing, 'hours-missing');
+
+    // 0.13: the approaches put in Approach details, as the logbook writes them, so they are seen before saving
+    list(
+        approaches.kept ? 'Approaches from Hours, not put in (Approach details already had some):' : 'Approaches in Approach details:',
+        Array.isArray(approaches.lines) ? approaches.lines : []
+    );
 
     // The links and the METARs go in SafeLog's free texts (0.10: filled in through its own control); to copy here only
     // when that did not work
@@ -750,7 +801,7 @@ const fillFromHours = async (stored) => {
         freeTexts[key] = fill.freeText(typeId, label, flight[key]);
     });
 
-    showHoursPanel(flight, fill.filled, fill.missing, freeTexts);
+    showHoursPanel(flight, fill.filled, fill.missing, freeTexts, { lines: fill.approachLines, kept: fill.approachesKept });
     console.log('Safelog Enhancements: filled in the flight from Hours', { filled: fill.filled, missing: fill.missing });
 };
 

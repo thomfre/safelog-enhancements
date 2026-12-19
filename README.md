@@ -2,7 +2,7 @@
 
 My personal Tampermonkey script to make Safelog behave a bit more like I want it to.
 
-## Flights from Hours (0.8, 0.10, 0.11, 0.12)
+## Flights from Hours (0.8, 0.10, 0.11, 0.12, 0.13)
 
 Hours (hours.limanovember.aero, «Log the day») opens New flight, `https://www.safelogweb.com/logbook/SingleFlight.aspx#hours=<payload>`, where the payload is
 the flight as JSON (version 1), UTF-8 and base64url without padding. The script takes it out of the address at once
@@ -32,3 +32,8 @@ Since 0.12 Comments, Route, Journal and Aircraft / System Problem are filled in 
 `route`, `journal` or `aircraftProblem` (typed in on Hours' draft, several lines each), through SafeLog's own free text
 control as the links and the METARs are (type ids 1, 0, 3 and 7), never over a text already there; one that could not
 be filled in is in the panel to copy.
+
+Since 0.13 the panel lists the approaches put in Approach details, grouped as the logbook writes them («3 VFR 31
+ENHD», «VFR 31 ENHD Go Around»), so they are seen before saving; an airport not among SafeLog's quick buttons is named
+on its line («… (ENXX not found in SafeLog: no airport)»). When Approach details already had some and were left as they
+are, the panel lists the approaches from Hours that were not put in, under its own caption.
