@@ -2,7 +2,7 @@
 
 My personal Tampermonkey script to make Safelog behave a bit more like I want it to.
 
-## Flights from Hours (0.8, 0.10, 0.11)
+## Flights from Hours (0.8, 0.10, 0.11, 0.12)
 
 Hours (hours.limanovember.aero, «Log the day») opens New flight, `https://www.safelogweb.com/logbook/SingleFlight.aspx#hours=<payload>`, where the payload is
 the flight as JSON (version 1), UTF-8 and base64url without padding. The script takes it out of the address at once
@@ -27,3 +27,8 @@ runway where it knows the airport's runways, else as text) and Go Around, set th
 (`Global_IAPs`, `putApproachesAsXml` and `ApproachesEdit_updateControlsOnFlightForm` in its `InputControls/IAP/IAP.js`),
 which also sets the Non-Instrument count. Approach details already on the form (an airport, a runway, a note or a flag)
 are left as they are.
+
+Since 0.12 Comments, Route, Journal and Aircraft / System Problem are filled in too, when the payload has `comments`,
+`route`, `journal` or `aircraftProblem` (typed in on Hours' draft, several lines each), through SafeLog's own free text
+control as the links and the METARs are (type ids 1, 0, 3 and 7), never over a text already there; one that could not
+be filled in is in the panel to copy.

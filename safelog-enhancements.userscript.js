@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.11.0
+// @version      0.12.0
 // @description  Make Safelog work like I want to, and fill in flights from Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
@@ -26,6 +26,14 @@ const setLocal = [`${ID_PREFIX}DEPARTURETIME_lstAMPM`, `${ID_PREFIX}ARRIVALTIME_
 // The "Instrument Approaches" free text type (ETCTEXT type id 8) is used for links
 const ETCTEXT_ORIGINAL_LABEL = 'Instrument Approaches';
 const ETCTEXT_NEW_LABEL = 'Links';
+
+// SafeLog's other free texts filled in from Hours (0.12): the payload's key, SafeLog's type id and its label
+const NOTE_TEXTS = [
+    { key: 'comments', typeId: 1, label: 'Comments' },
+    { key: 'route', typeId: 0, label: 'Route' },
+    { key: 'journal', typeId: 3, label: 'Journal' },
+    { key: 'aircraftProblem', typeId: 7, label: 'Aircraft / System Problem' }
+];
 
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
@@ -621,6 +629,23 @@ const showHoursPanel = (flight, filled, missing, freeTexts = {}) => {
         panel.appendChild(copy);
     }
 
+    // 0.12: Comments, Route, Journal and Aircraft / System Problem, to copy here only when they could not be filled in
+    NOTE_TEXTS.forEach(({ key, label }) => {
+        const text = typeof flight[key] === 'string' ? flight[key].trim() : '';
+        if (!text || freeTexts[key]) return;
+        const caption = document.createElement('div');
+        caption.textContent = `${label}:`;
+        panel.appendChild(caption);
+        const pre = document.createElement('pre');
+        pre.textContent = text;
+        panel.appendChild(pre);
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.textContent = `Copy ${label}`;
+        copy.addEventListener('click', () => navigator.clipboard?.writeText(text));
+        panel.appendChild(copy);
+    });
+
     const done = document.createElement('button');
     done.type = 'button';
     done.textContent = 'Done';
@@ -719,6 +744,11 @@ const fillFromHours = async (stored) => {
         weather: fill.freeText(4, 'Weather Conditions', flight.weather),
         links: fill.freeText(8, 'Links', Array.isArray(flight.links) ? flight.links.join('\n') : undefined)
     };
+    // 0.12: the other free texts as typed in on Hours' draft, several lines each (SafeLog's type ids: Comments 1, Route 0,
+    // Journal 3, Aircraft / System Problem 7)
+    NOTE_TEXTS.forEach(({ key, typeId, label }) => {
+        freeTexts[key] = fill.freeText(typeId, label, flight[key]);
+    });
 
     showHoursPanel(flight, fill.filled, fill.missing, freeTexts);
     console.log('Safelog Enhancements: filled in the flight from Hours', { filled: fill.filled, missing: fill.missing });
