@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.14.0
-// @description  Make Safelog work like I want to, and fill in flights from Hours
+// @version      0.15.0
+// @description  Make Safelog work like I want to, fill in flights from Hours, and send the milestones to Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
 // @match        https://www.safelogweb.com/*
 // @grant        GM_getResourceText
 // @grant        unsafeWindow
+// @run-at       document-start
 // @downloadURL  https://raw.githubusercontent.com/thomfre/safelog-enhancements/main/safelog-enhancements.userscript.js
 // @updateURL    https://raw.githubusercontent.com/thomfre/safelog-enhancements/main/safelog-enhancements.userscript.meta.js
 // ==/UserScript==
@@ -898,6 +899,355 @@ const fillFromHours = async (stored) => {
     console.log('Safelog Enhancements: filled in the flight from Hours', { filled: fill.filled, missing: fill.missing });
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Milestones to Hours (0.15.0, Hours' round 268)
+//
+// On SafeLog's milestones page, the script takes the JSON SafeLog's own page fetches for its list and its timeline (it
+// watches the page's own requests, XMLHttpRequest and fetch, from the start: nothing is asked for that the page does not
+// ask for itself; only when none was seen, the same address the page used is read again, on SafeLog's own site with the
+// page's own session), reduces it to what Hours keeps (reduceSafelogMilestones: SafeLog's id, the agency, the type, the
+// description, the day it was got and whether that is the associated date or the flight's, the expiry and the dashboard
+// flags; never the logos, the HTML or anything else) and offers, in a small panel:
+// - «Send to Hours»: opens Hours' Milestones page with them in the address's fragment, #safelog=<base64url of the JSON>
+//   (the fragment never reaches a server; Hours reads it, shows what will change and saves only on «Import»);
+// - «Copy for Hours»: the same text to the clipboard, for «Paste from SafeLog» in Hours.
+// The script sends nothing anywhere: the only way out is the tab you open with «Send to Hours».
+// SafeLog's list holds one page (30); the timeline holds all of them, so the list's own fields (the flight's date, the
+// dashboard flags) are there for the pages of the list that were seen, put together by id as you page through it.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const HOURS_MILESTONES_URL = 'https://hours.limanovember.aero/milestones';
+// An address longer than this is not opened (about 85 milestones make some 15 000 characters); Copy for Hours still works
+const MILESTONES_URL_MAX = 150000;
+
+// ----- shared with the Safelog script: begin -----
+const MILESTONE_PAYLOAD_VERSION = 1;
+// The fields' lengths kept
+const MILESTONE_AGENCY_MAX = 100;
+const MILESTONE_TYPE_MAX = 60;
+const MILESTONE_DESCRIPTION_MAX = 300;
+
+// A day as YYYY-MM-DD, or null
+const safelogDay = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
+// One line of text: control characters made spaces, trimmed, cut to max
+const safelogText = (v, max) =>
+    typeof v === 'string'
+        ? v
+              .replace(/[\u0000-\u001f\u007f]/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .substring(0, max)
+        : '';
+
+// The types' display names SafeLog lists («Club Checkout»), without its «All Types»
+const safelogTypeNames = (raw) =>
+    (Array.isArray(raw?.typeVariants) ? raw.typeVariants : [])
+        .filter((t) => t && typeof t.name === 'string' && t.name !== '' && typeof t.displayName === 'string' && t.displayName.trim() !== '')
+        .map((t) => t.displayName.trim());
+
+// The timeline's caption, «<type's display name> - <description>», split on the type's name (the longest that fits):
+// a description can itself hold « - » («A-SPO - SPORTSLISENS»). A caption that starts with no known type is split at
+// its first « - »; one without any is all description.
+const splitSafelogCaption = (caption, typeNames) => {
+    const text = typeof caption === 'string' ? caption : '';
+    const type = [...(typeNames ?? [])].sort((a, b) => b.length - a.length).find((t) => text.startsWith(`${t} - `));
+    if (type) {
+        return { type, description: text.substring(type.length + 3) };
+    }
+    const at = text.indexOf(' - ');
+    return at > 0 ? { type: text.substring(0, at), description: text.substring(at + 3) } : { type: '', description: text };
+};
+
+// SafeLog's id from a timeline event's uniqueName, MILESTONE_<id>, or null
+const safelogMilestoneId = (uniqueName) => {
+    const m = /^MILESTONE_(\d{1,9})$/.exec(typeof uniqueName === 'string' ? uniqueName : '');
+    return m ? Number(m[1]) : null;
+};
+
+// SafeLog's JSON reduced to what Hours keeps: { v, from: 'safelog', total, complete, milestones } with each milestone
+// { id, agency, type, description, date, expires } and, where the list had it, dateFrom ('date' when SafeLog's
+// associated date was set, 'flight' when the day is its associated flight's), dashboard and unless. The timeline gives
+// all; the list (one page, or the pages seen, put together by id) gives the fields only it has and wins where both say
+// something. complete: the milestones are as many as SafeLog's totalResults (so one missing from them is gone from
+// SafeLog). Sorted by id.
+const reduceSafelogMilestones = (raw) => {
+    const typeNames = safelogTypeNames(raw);
+    const byId = new Map();
+    (Array.isArray(raw?.timeline) ? raw.timeline : []).forEach((group) => {
+        const agency = safelogText(group?.caption, MILESTONE_AGENCY_MAX);
+        (Array.isArray(group?.events) ? group.events : []).forEach((e) => {
+            const id = safelogMilestoneId(e?.uniqueName);
+            if (id === null || (e?.type !== undefined && e.type !== 'MILESTONE')) {
+                return;
+            }
+            const { type, description } = splitSafelogCaption(e.caption, typeNames);
+            byId.set(id, {
+                id,
+                agency,
+                type: safelogText(type, MILESTONE_TYPE_MAX),
+                description: safelogText(description, MILESTONE_DESCRIPTION_MAX),
+                date: safelogDay(e.startDate),
+                expires: safelogDay(e.finishDate)
+            });
+        });
+    });
+    (Array.isArray(raw?.list) ? raw.list : []).forEach((m) => {
+        const id = Number.isInteger(m?.id) && m.id > 0 ? m.id : null;
+        if (id === null) {
+            return;
+        }
+        const was = byId.get(id) ?? {};
+        const associated = safelogDay(m.associatedDate);
+        const flight = safelogDay(m.associatedFlightDate);
+        const unless = safelogText(m.dashboardUnlessNotExpiresForCode, 20);
+        byId.set(id, {
+            id,
+            agency: safelogText(m.agency, MILESTONE_AGENCY_MAX) || was.agency || '',
+            type: safelogText(m.type, MILESTONE_TYPE_MAX) || was.type || '',
+            description: safelogText(m.description, MILESTONE_DESCRIPTION_MAX) || was.description || '',
+            date: associated ?? flight ?? was.date ?? null,
+            ...(associated ? { dateFrom: 'date' } : flight ? { dateFrom: 'flight' } : {}),
+            expires: safelogDay(m.expirationDate),
+            dashboard: m.dashboardInclude === true,
+            unless: unless || null
+        });
+    });
+    const milestones = [...byId.values()].sort((a, b) => a.id - b.id);
+    const total = Number.isInteger(raw?.totalResults) ? raw.totalResults : null;
+    return { v: MILESTONE_PAYLOAD_VERSION, from: 'safelog', total, complete: total !== null && milestones.length >= total, milestones };
+};
+
+// The payload as text for the address: JSON, UTF-8, base64url without padding
+const encodeMilestonePayload = (payload) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+const decodeMilestonePayload = (text) => {
+    const base64 = String(text).replace(/-/g, '+').replace(/_/g, '/');
+    const binary = atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4));
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0))));
+};
+// ----- shared with the Safelog script: end -----
+
+// ----- milestones: the page's JSON, tested -----
+// SafeLog's milestones JSON in a response's text, or null: the object itself, or wrapped as ASP.NET does ({ d: … }, the
+// d an object or a JSON string)
+const safelogMilestonesIn = (text) => {
+    if (typeof text !== 'string' || text.length > 5000000) return null;
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{') || !trimmed.includes('timeline')) return null;
+    let obj;
+    try {
+        obj = JSON.parse(trimmed);
+    } catch {
+        return null;
+    }
+    if (obj && obj.d !== undefined) {
+        try {
+            obj = typeof obj.d === 'string' ? JSON.parse(obj.d) : obj.d;
+        } catch {
+            return null;
+        }
+    }
+    return obj && Array.isArray(obj.timeline) && (Array.isArray(obj.list) || Array.isArray(obj.typeVariants)) ? obj : null;
+};
+
+// What has been seen in this page: the latest JSON, and the list's milestones of every page seen, by id
+const seenMilestones = { latest: null, list: new Map() };
+const rememberMilestones = (raw) => {
+    seenMilestones.latest = raw;
+    (Array.isArray(raw.list) ? raw.list : []).forEach((m) => {
+        if (m && Number.isInteger(m.id)) {
+            seenMilestones.list.set(m.id, m);
+        }
+    });
+    return reduceSafelogMilestones({ ...raw, list: [...seenMilestones.list.values()] });
+};
+// ----- milestones: the page's JSON, tested: end -----
+
+const sameOrigin = (url) => {
+    try {
+        return new URL(url, window.location.href).origin === window.location.origin;
+    } catch {
+        return false;
+    }
+};
+
+// The page's own objects: in Firefox the script sees them through a wrapper, so what is put on them is put on the page's
+// own (wrappedJSObject) and the functions are handed to the page (exportFunction); elsewhere they are the page's already
+const pageObject = (o) => (o && o.wrappedJSObject) || o;
+const pageFunction = (fn) => (typeof exportFunction === 'function' ? exportFunction(fn, pageWindow) : fn);
+
+let milestonesPanelTimer;
+const milestonesSeen = (url, text) => {
+    if (!sameOrigin(url)) return;
+    const raw = safelogMilestonesIn(text);
+    if (!raw) return;
+    const payload = rememberMilestones(raw);
+    // The panel once the page has its body (the request may answer before it is there)
+    clearTimeout(milestonesPanelTimer);
+    milestonesPanelTimer = setTimeout(() => whenBody(() => showMilestonesPanel(payload)), 300);
+};
+
+// Watches the page's own requests from the start (the script runs at document-start for this), only to read the
+// answers of SafeLog's own site; nothing is changed in them
+const watchPageRequests = () => {
+    try {
+        const proto = pageObject(pageWindow.XMLHttpRequest && pageWindow.XMLHttpRequest.prototype);
+        if (proto && !proto.__safelogEnhancementsWatched) {
+            const open = proto.open;
+            const send = proto.send;
+            proto.open = pageFunction(function (method, url, ...rest) {
+                this.__safelogUrl = String(url);
+                return open.call(this, method, url, ...rest);
+            });
+            proto.send = pageFunction(function (...args) {
+                const xhr = this;
+                xhr.addEventListener('load', () => {
+                    try {
+                        const type = xhr.responseType;
+                        const text = type === '' || type === 'text' ? xhr.responseText : type === 'json' ? JSON.stringify(xhr.response) : null;
+                        milestonesSeen(xhr.responseURL || xhr.__safelogUrl, text);
+                    } catch {
+                        // Not one to read
+                    }
+                });
+                return send.apply(xhr, args);
+            });
+            proto.__safelogEnhancementsWatched = true;
+        }
+        const page = pageObject(pageWindow);
+        const fetch = page.fetch;
+        if (typeof fetch === 'function' && !fetch.__safelogEnhancementsWatched) {
+            const watched = pageFunction(function (...args) {
+                const answer = fetch.apply(this, args);
+                answer
+                    .then((response) => {
+                        const type = response.headers.get('content-type') || '';
+                        if (response.ok && sameOrigin(response.url) && /json|text|javascript/i.test(type)) {
+                            response
+                                .clone()
+                                .text()
+                                .then((text) => milestonesSeen(response.url, text))
+                                .catch(() => undefined);
+                        }
+                    })
+                    .catch(() => undefined);
+                return answer;
+            });
+            watched.__safelogEnhancementsWatched = true;
+            page.fetch = watched;
+        }
+    } catch (error) {
+        console.warn('Safelog Enhancements: could not watch the page for its milestones', error);
+    }
+};
+
+// When no answer was seen (the page asked before the script was there): the same addresses the page read, on SafeLog's
+// own site, whose names speak of milestones, read again with the page's own session (at most three)
+const readMilestonesAgain = async () => {
+    if (seenMilestones.latest || !/milestone/i.test(`${window.location.pathname} ${document.title}`)) return;
+    const urls = (performance.getEntriesByType ? performance.getEntriesByType('resource') : [])
+        .filter((e) => ['xmlhttprequest', 'fetch'].includes(e.initiatorType) && sameOrigin(e.name) && /milestone/i.test(e.name))
+        .map((e) => e.name)
+        .filter((u, i, all) => all.indexOf(u) === i)
+        .slice(0, 3);
+    for (const url of urls) {
+        try {
+            const response = await window.fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+            if (response.ok) {
+                milestonesSeen(url, await response.text());
+            }
+        } catch {
+            // Try the next
+        }
+        if (seenMilestones.latest) return;
+    }
+    if (!seenMilestones.latest) {
+        whenBody(() => showMilestonesPanel(null));
+    }
+};
+
+const whenBody = (callback) => {
+    if (document.body) {
+        callback();
+    } else {
+        document.addEventListener('DOMContentLoaded', callback, { once: true });
+    }
+};
+
+const showMilestonesPanel = (payload) => {
+    if (window.top !== window.self) return;
+    document.getElementById('hours-milestones-panel')?.remove();
+    addStyle(`
+        #hours-milestones-panel { position: fixed; right: 16px; bottom: 16px; z-index: 100000; width: 320px; background: #fff;
+            color: #222; border: 1px solid #bbb; border-radius: 8px; padding: 12px 14px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+            font: 13px/1.4 system-ui, sans-serif; }
+        #hours-milestones-panel h3 { margin: 0 0 6px; font-size: 14px; }
+        #hours-milestones-panel button { margin: 6px 6px 0 0; padding: 4px 10px; cursor: pointer; }
+        #hours-milestones-panel .hours-note { color: #555; font-size: 12px; }
+    `);
+    const panel = document.createElement('div');
+    panel.id = 'hours-milestones-panel';
+    const heading = document.createElement('h3');
+    heading.textContent = 'Milestones to Hours';
+    panel.appendChild(heading);
+    const line = (text, className) => {
+        const div = document.createElement('div');
+        div.textContent = text;
+        if (className) div.className = className;
+        panel.appendChild(div);
+        return div;
+    };
+    const button = (text, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        b.addEventListener('click', onClick);
+        panel.appendChild(b);
+        return b;
+    };
+    if (!payload) {
+        line('The milestones SafeLog read for this page were not seen. Change a filter on the page (and back) so SafeLog reads them again.', 'hours-note');
+        button('Close', () => panel.remove());
+        document.body.appendChild(panel);
+        return;
+    }
+    const listed = payload.milestones.filter((m) => m.dashboard !== undefined && m.dashboard !== null).length;
+    line(`${payload.milestones.length} milestones${payload.total !== null ? ` of ${payload.total}` : ''}${payload.complete ? '' : ' (not all of them)'}.`);
+    line(
+        listed < payload.milestones.length
+            ? `The flight's date and the dashboard flags for ${listed} of them (the list's pages seen; page through SafeLog's list for more).`
+            : "The flight's date and the dashboard flags for all of them.",
+        'hours-note'
+    );
+    const text = encodeMilestonePayload(payload);
+    const status = line('', 'hours-note');
+    const send = button('Send to Hours', () => window.open(`${HOURS_MILESTONES_URL}#safelog=${text}`, '_blank', 'noopener'));
+    if (HOURS_MILESTONES_URL.length + 9 + text.length > MILESTONES_URL_MAX) {
+        send.disabled = true;
+        status.textContent = 'Too many to send in the address: use Copy for Hours.';
+    }
+    button('Copy for Hours', () =>
+        navigator.clipboard
+            ?.writeText(text)
+            .then(() => {
+                status.textContent = "Copied: paste it under «Paste from SafeLog» on Hours' Milestones page.";
+            })
+            .catch(() => {
+                status.textContent = 'Could not copy.';
+            })
+    );
+    button('Close', () => panel.remove());
+    document.body.appendChild(panel);
+};
+
 // SafeLog's own link to «New flight», from its menu
 const newFlightLink = () => Array.from(document.querySelectorAll('a[href]')).find((a) => /(^|\/)SingleFlight\.aspx$/i.test(a.getAttribute('href') || ''));
 
@@ -963,14 +1313,25 @@ const whenFormIsReady = (callback, timeoutMs = 15000) => {
 
     console.log('Starting Safelog Enhancements');
 
-    takeFlightFromAddress();
+    // 0.15.0: the script starts at document-start, so it sees the milestones SafeLog's own page asks for; the rest waits
+    // for the page as before (it ran at document-idle until 0.14)
+    watchPageRequests();
 
-    // Hours opens SafeLog's front page; once that page is there, a waiting flight is taken to «New flight»
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => setTimeout(goToNewFlight, 500));
-    } else {
+    const start = () => {
+        takeFlightFromAddress();
+
+        // Hours opens SafeLog's front page; once that page is there, a waiting flight is taken to «New flight»
         setTimeout(goToNewFlight, 500);
-    }
 
-    whenFormIsReady(enhance);
+        whenFormIsReady(enhance);
+
+        // The milestones page: when its answer was not seen, the same address read again
+        setTimeout(() => void readMilestonesAgain(), 4000);
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start, { once: true });
+    } else {
+        start();
+    }
 })();

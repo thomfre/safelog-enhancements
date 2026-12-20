@@ -46,3 +46,38 @@ instruction»), the whole label compared without regard to case (a trailing colo
 the same form row: the one the label is for, else the only one in SafeLog's field box around the label, else the only one
 in its table row, else the only one in the cell right after the label's. When that does not lead to exactly one text
 box, nothing is typed anywhere and the panel says «Fill in by hand: Cross country 1:10» under «Not filled in».
+
+## Milestones to Hours (0.15)
+
+Hours keeps the milestones now (round 268: its Milestones page, `https://hours.limanovember.aero/milestones`). On
+SafeLog's milestones page the script takes the JSON SafeLog's own page fetches for its list and its timeline and shows a
+small panel, «Milestones to Hours», with:
+
+- **Send to Hours**: opens Hours' Milestones page with the milestones in the address's fragment,
+  `#safelog=<payload>`, the payload being JSON, UTF-8 and base64url without padding (as Hours hands SafeLog a flight in
+  `#hours=`, the other way round). The fragment never reaches a server; Hours takes it out of the address at once, shows
+  what will change (new, changed, the same, in Hours but not in this import) and saves only on «Import». About 85
+  milestones make some 15 000 characters; an address over 150 000 is not opened (use Copy for Hours).
+- **Copy for Hours**: the same text to the clipboard, for «Paste from SafeLog» on Hours' Milestones page.
+
+The payload (version 1) is `{ v: 1, from: 'safelog', total, complete, milestones: [{ id, agency, type, description,
+date, dateFrom, expires, dashboard, unless }] }`: SafeLog's id, the agency, the type by its display name, the
+description, the day it was got (`date`; `dateFrom` `date` when it is SafeLog's associated date, `flight` when it is the
+associated flight's date), the expiry, and SafeLog's «include in the dashboard» and «unless not expiring for» code. Never
+the logos, the HTML or anything else of SafeLog's answer. SafeLog's list holds one page (30); its timeline holds all of
+them («<type> - <description>», split on the type's display name from SafeLog's own list of types, since a description
+can hold « - » itself), so the timeline gives every milestone and the list the fields only it has, by id, for the pages of
+the list that were seen (paging through SafeLog's list adds them). `complete` is true when the milestones are as many as
+SafeLog's `totalResults`; only then does Hours mark one it has that SafeLog no longer has (it never deletes it). The code
+that reduces SafeLog's JSON (`reduceSafelogMilestones` and the lines around it) is the same as Hours'
+`lib/milestones.js` between its two «shared with the Safelog script» lines: keep them the same.
+
+To see the page's answers, the script runs from `document-start` since 0.15.0 and watches the page's own requests
+(`XMLHttpRequest` and `fetch`), only reading the answers from SafeLog's own site; everything else waits for the page
+(`DOMContentLoaded`) as it did when the script ran at `document-idle`. When no answer was seen, the addresses the page
+read whose names speak of milestones are read once more, on SafeLog's own site with the page's own session, and when
+that finds nothing either the panel asks to change a filter on the page so SafeLog reads them again. The script sends
+nothing anywhere else.
+
+Checking a change: `node --check safelog-enhancements.userscript.js`, Prettier with Hours' settings, and Hours' node
+tests of the script (`r261t-safelog`, `r268m-milestones`).
