@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.15.0
-// @description  Make Safelog work like I want to, fill in flights from Hours, and send the milestones to Hours
+// @version      0.16.0
+// @description  Make Safelog work like I want to, fill in flights from Hours, and send the milestones and the medical to Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
 // @match        https://www.safelogweb.com/*
@@ -1055,6 +1055,8 @@ const safelogMilestonesIn = (text) => {
             return null;
         }
     }
+    // 0.16.0: the Medical tab's answer has a timeline and a list too, but it is the medical (existsAnyMedical), not milestones
+    if (obj && typeof obj.existsAnyMedical === 'boolean') return null;
     return obj && Array.isArray(obj.timeline) && (Array.isArray(obj.list) || Array.isArray(obj.typeVariants)) ? obj : null;
 };
 
@@ -1071,6 +1073,109 @@ const rememberMilestones = (raw) => {
 };
 // ----- milestones: the page's JSON, tested: end -----
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The medical to Hours (0.16.0, Hours' round 269)
+//
+// On SafeLog's Medical tab, the script takes the JSON SafeLog's own page fetches for it (the same watching of the page's
+// own requests as the milestones', from the start: the answer that says existsAnyMedical and lists the medicals),
+// reduces it to what Hours keeps (reduceSafelogMedicals: SafeLog's id, the agency, the type, the day it was received,
+// the day of the examination, the expiry and each class it covers with its own day; never the date of birth, the
+// summary HTML, the logos, the scans or anything else) and offers, in a small panel:
+// - «Send to Hours»: opens Hours' Certificates page with the medical in the address's fragment,
+//   #safelog=<base64url of the JSON>, the payload saying kind 'medical' (the fragment never reaches a server; Hours reads
+//   it, shows what will change and saves only on «Import»);
+// - «Copy for Hours»: the same text to the clipboard, for «Paste from SafeLog» under Medical on Certificates.
+// The script sends nothing anywhere: the only way out is the tab you open with «Send to Hours».
+// ---------------------------------------------------------------------------------------------------------------------
+
+const HOURS_MEDICAL_URL = 'https://hours.limanovember.aero/certificates';
+
+// ----- shared with the Safelog script (medical): begin -----
+const MEDICAL_PAYLOAD_VERSION = 1;
+// The fields' lengths kept
+const MEDICAL_AGENCY_MAX = 100;
+const MEDICAL_TYPE_MAX = 60;
+const MEDICAL_CLASS_MAX = 60;
+const MEDICAL_SYMBOL_MAX = 10;
+// The most classes one medical covers that are kept (SafeLog's has one or two: Class 2 and LAPL)
+const MEDICAL_CLASSES_MAX = 6;
+
+// Whether a JSON object is SafeLog's answer for its Medical tab: it says whether there is any medical, and lists them
+const isSafelogMedicals = (obj) => !!obj && typeof obj === 'object' && typeof obj.existsAnyMedical === 'boolean' && Array.isArray(obj.list);
+
+// SafeLog's Medical JSON reduced to what Hours keeps: { v, from: 'safelog', kind: 'medical', total, complete, medicals }
+// with each medical { id, agency, type, received, examined, expires, classes: [{ symbol, caption, expires }] }. Only the
+// list is read (the timeline is one span over all of them); never dateOfBirth, summaryHtml, the logos, the formatted
+// days or the scans. expires: SafeLog's expiration date, else the latest of its classes'. complete: as many as SafeLog's
+// totalResults. Sorted by id.
+const reduceSafelogMedicals = (raw) => {
+    const byId = new Map();
+    (Array.isArray(raw?.list) ? raw.list : []).forEach((m) => {
+        const id = Number.isInteger(m?.id) && m.id > 0 ? m.id : null;
+        if (id === null) {
+            return;
+        }
+        const classes = (Array.isArray(m.expirations) ? m.expirations : [])
+            .map((e) => ({
+                symbol: safelogText(e?.symbol, MEDICAL_SYMBOL_MAX),
+                caption: safelogText(e?.caption, MEDICAL_CLASS_MAX),
+                expires: safelogDay(e?.date)
+            }))
+            .filter((c) => c.caption || c.symbol)
+            .slice(0, MEDICAL_CLASSES_MAX);
+        const latest = classes.reduce((max, c) => (c.expires && (!max || c.expires > max) ? c.expires : max), null);
+        byId.set(id, {
+            id,
+            agency: safelogText(m.agency, MEDICAL_AGENCY_MAX),
+            type: safelogText(m.type, MEDICAL_TYPE_MAX),
+            received: safelogDay(m.dateReceived),
+            examined: safelogDay(m.examinationDate),
+            expires: safelogDay(m.expirationDate) ?? latest,
+            classes
+        });
+    });
+    const medicals = [...byId.values()].sort((a, b) => a.id - b.id);
+    const total = Number.isInteger(raw?.totalResults) ? raw.totalResults : null;
+    return { v: MEDICAL_PAYLOAD_VERSION, from: 'safelog', kind: 'medical', total, complete: total !== null && medicals.length >= total, medicals };
+};
+// ----- shared with the Safelog script (medical): end -----
+
+// ----- medical: the page's JSON, tested -----
+// SafeLog's Medical JSON in a response's text, or null: the object itself, or wrapped as ASP.NET does ({ d: … })
+const safelogMedicalsIn = (text) => {
+    if (typeof text !== 'string' || text.length > 5000000) return null;
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{') || !trimmed.includes('existsAnyMedical')) return null;
+    let obj;
+    try {
+        obj = JSON.parse(trimmed);
+    } catch {
+        return null;
+    }
+    if (obj && obj.d !== undefined) {
+        try {
+            obj = typeof obj.d === 'string' ? JSON.parse(obj.d) : obj.d;
+        } catch {
+            return null;
+        }
+    }
+    return isSafelogMedicals(obj) ? obj : null;
+};
+
+// What has been seen in this page: whether the medical's answer was, and its list's medicals of every page seen, by id
+// (only the reduced medicals are kept: never the date of birth or the summary)
+const seenMedicals = { latest: false, total: null, medicals: new Map() };
+const rememberMedicals = (raw) => {
+    const reduced = reduceSafelogMedicals(raw);
+    seenMedicals.latest = true;
+    seenMedicals.total = reduced.total;
+    reduced.medicals.forEach((m) => seenMedicals.medicals.set(m.id, m));
+    const medicals = [...seenMedicals.medicals.values()].sort((a, b) => a.id - b.id);
+    const total = seenMedicals.total;
+    return { ...reduced, total, complete: total !== null && medicals.length >= total, medicals };
+};
+// ----- medical: the page's JSON, tested: end -----
+
 const sameOrigin = (url) => {
     try {
         return new URL(url, window.location.href).origin === window.location.origin;
@@ -1085,8 +1190,17 @@ const pageObject = (o) => (o && o.wrappedJSObject) || o;
 const pageFunction = (fn) => (typeof exportFunction === 'function' ? exportFunction(fn, pageWindow) : fn);
 
 let milestonesPanelTimer;
+let medicalPanelTimer;
+// An answer of the page's: the milestones', or (0.16.0) the medical's
 const milestonesSeen = (url, text) => {
     if (!sameOrigin(url)) return;
+    const medical = safelogMedicalsIn(text);
+    if (medical) {
+        const payload = rememberMedicals(medical);
+        clearTimeout(medicalPanelTimer);
+        medicalPanelTimer = setTimeout(() => whenBody(() => showMedicalPanel(payload)), 300);
+        return;
+    }
     const raw = safelogMilestonesIn(text);
     if (!raw) return;
     const payload = rememberMilestones(raw);
@@ -1145,14 +1259,15 @@ const watchPageRequests = () => {
             page.fetch = watched;
         }
     } catch (error) {
-        console.warn('Safelog Enhancements: could not watch the page for its milestones', error);
+        console.warn('Safelog Enhancements: could not watch the page for its milestones and medical', error);
     }
 };
 
 // When no answer was seen (the page asked before the script was there): the same addresses the page read, on SafeLog's
 // own site, whose names speak of milestones, read again with the page's own session (at most three)
 const readMilestonesAgain = async () => {
-    if (seenMilestones.latest || !/milestone/i.test(`${window.location.pathname} ${document.title}`)) return;
+    // Not on the Medical tab once its answer was seen there (0.16.0)
+    if (seenMilestones.latest || seenMedicals.latest || !/milestone/i.test(`${window.location.pathname} ${document.title}`)) return;
     const urls = (performance.getEntriesByType ? performance.getEntriesByType('resource') : [])
         .filter((e) => ['xmlhttprequest', 'fetch'].includes(e.initiatorType) && sameOrigin(e.name) && /milestone/i.test(e.name))
         .map((e) => e.name)
@@ -1174,6 +1289,30 @@ const readMilestonesAgain = async () => {
     }
 };
 
+// The same for the Medical tab (0.16.0): the addresses the page read whose names speak of the medical, read again
+const readMedicalAgain = async () => {
+    if (seenMedicals.latest || !/medical/i.test(`${window.location.pathname} ${window.location.hash} ${document.title}`)) return;
+    const urls = (performance.getEntriesByType ? performance.getEntriesByType('resource') : [])
+        .filter((e) => ['xmlhttprequest', 'fetch'].includes(e.initiatorType) && sameOrigin(e.name) && /medical/i.test(e.name))
+        .map((e) => e.name)
+        .filter((u, i, all) => all.indexOf(u) === i)
+        .slice(0, 3);
+    for (const url of urls) {
+        try {
+            const response = await window.fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+            if (response.ok) {
+                milestonesSeen(url, await response.text());
+            }
+        } catch {
+            // Try the next
+        }
+        if (seenMedicals.latest) return;
+    }
+    if (!seenMedicals.latest) {
+        whenBody(() => showMedicalPanel(null));
+    }
+};
+
 const whenBody = (callback) => {
     if (document.body) {
         callback();
@@ -1182,19 +1321,32 @@ const whenBody = (callback) => {
     }
 };
 
+// The corner the panels to Hours stand in, one above the other (0.16.0: the milestones' and the medical's)
+const hoursPanelHost = () => {
+    let host = document.getElementById('hours-panels');
+    if (!host) {
+        addStyle(`
+            #hours-panels { position: fixed; right: 16px; bottom: 16px; z-index: 100000; width: 320px; display: flex;
+                flex-direction: column; gap: 8px; }
+            .hours-to-panel { background: #fff; color: #222; border: 1px solid #bbb; border-radius: 8px; padding: 12px 14px;
+                box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2); font: 13px/1.4 system-ui, sans-serif; }
+            .hours-to-panel h3 { margin: 0 0 6px; font-size: 14px; }
+            .hours-to-panel button { margin: 6px 6px 0 0; padding: 4px 10px; cursor: pointer; }
+            .hours-to-panel .hours-note { color: #555; font-size: 12px; }
+        `);
+        host = document.createElement('div');
+        host.id = 'hours-panels';
+        document.body.appendChild(host);
+    }
+    return host;
+};
+
 const showMilestonesPanel = (payload) => {
     if (window.top !== window.self) return;
     document.getElementById('hours-milestones-panel')?.remove();
-    addStyle(`
-        #hours-milestones-panel { position: fixed; right: 16px; bottom: 16px; z-index: 100000; width: 320px; background: #fff;
-            color: #222; border: 1px solid #bbb; border-radius: 8px; padding: 12px 14px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
-            font: 13px/1.4 system-ui, sans-serif; }
-        #hours-milestones-panel h3 { margin: 0 0 6px; font-size: 14px; }
-        #hours-milestones-panel button { margin: 6px 6px 0 0; padding: 4px 10px; cursor: pointer; }
-        #hours-milestones-panel .hours-note { color: #555; font-size: 12px; }
-    `);
     const panel = document.createElement('div');
     panel.id = 'hours-milestones-panel';
+    panel.className = 'hours-to-panel';
     const heading = document.createElement('h3');
     heading.textContent = 'Milestones to Hours';
     panel.appendChild(heading);
@@ -1216,7 +1368,7 @@ const showMilestonesPanel = (payload) => {
     if (!payload) {
         line('The milestones SafeLog read for this page were not seen. Change a filter on the page (and back) so SafeLog reads them again.', 'hours-note');
         button('Close', () => panel.remove());
-        document.body.appendChild(panel);
+        hoursPanelHost().appendChild(panel);
         return;
     }
     const listed = payload.milestones.filter((m) => m.dashboard !== undefined && m.dashboard !== null).length;
@@ -1245,7 +1397,62 @@ const showMilestonesPanel = (payload) => {
             })
     );
     button('Close', () => panel.remove());
-    document.body.appendChild(panel);
+    hoursPanelHost().appendChild(panel);
+};
+
+// The medical's panel (0.16.0): how many were seen, and Send to Hours / Copy for Hours
+const showMedicalPanel = (payload) => {
+    if (window.top !== window.self) return;
+    document.getElementById('hours-medical-panel')?.remove();
+    const panel = document.createElement('div');
+    panel.id = 'hours-medical-panel';
+    panel.className = 'hours-to-panel';
+    const heading = document.createElement('h3');
+    heading.textContent = 'Medical to Hours';
+    panel.appendChild(heading);
+    const line = (text, className) => {
+        const div = document.createElement('div');
+        div.textContent = text;
+        if (className) div.className = className;
+        panel.appendChild(div);
+        return div;
+    };
+    const button = (text, onClick) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = text;
+        b.addEventListener('click', onClick);
+        panel.appendChild(b);
+        return b;
+    };
+    if (!payload) {
+        line('The medical SafeLog read for this tab was not seen. Open another tab and this one again so SafeLog reads it again.', 'hours-note');
+        button('Close', () => panel.remove());
+        hoursPanelHost().appendChild(panel);
+        return;
+    }
+    const n = payload.medicals.length;
+    line(`${n} ${n === 1 ? 'medical' : 'medicals'}${payload.total !== null ? ` of ${payload.total}` : ''}${payload.complete ? '' : ' (not all of them)'}.`);
+    line("Each with its classes and their days. Never your date of birth or SafeLog's summary.", 'hours-note');
+    const text = encodeMilestonePayload(payload);
+    const status = line('', 'hours-note');
+    const send = button('Send to Hours', () => window.open(`${HOURS_MEDICAL_URL}#safelog=${text}`, '_blank', 'noopener'));
+    if (n === 0) {
+        send.disabled = true;
+        status.textContent = 'No medical to send.';
+    }
+    button('Copy for Hours', () =>
+        navigator.clipboard
+            ?.writeText(text)
+            .then(() => {
+                status.textContent = "Copied: paste it under «Paste from SafeLog» at Medical on Hours' Certificates page.";
+            })
+            .catch(() => {
+                status.textContent = 'Could not copy.';
+            })
+    );
+    button('Close', () => panel.remove());
+    hoursPanelHost().appendChild(panel);
 };
 
 // SafeLog's own link to «New flight», from its menu
@@ -1313,7 +1520,8 @@ const whenFormIsReady = (callback, timeoutMs = 15000) => {
 
     console.log('Starting Safelog Enhancements');
 
-    // 0.15.0: the script starts at document-start, so it sees the milestones SafeLog's own page asks for; the rest waits
+    // 0.15.0: the script starts at document-start, so it sees the milestones (0.16.0: and the medical) SafeLog's own page
+    // asks for; the rest waits
     // for the page as before (it ran at document-idle until 0.14)
     watchPageRequests();
 
@@ -1325,8 +1533,9 @@ const whenFormIsReady = (callback, timeoutMs = 15000) => {
 
         whenFormIsReady(enhance);
 
-        // The milestones page: when its answer was not seen, the same address read again
+        // The milestones page: when its answer was not seen, the same address read again; the same for the Medical tab
         setTimeout(() => void readMilestonesAgain(), 4000);
+        setTimeout(() => void readMedicalAgain(), 4000);
     };
 
     if (document.readyState === 'loading') {

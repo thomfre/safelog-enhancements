@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         LimaNovember.Aero - Safelog Enhancements
 // @namespace    https://limanovember.aero/
-// @version      0.15.0
-// @description  Make Safelog work like I want to, fill in flights from Hours, and send the milestones to Hours
+// @version      0.16.0
+// @description  Make Safelog work like I want to, fill in flights from Hours, and send the milestones and the medical to Hours
 // @icon         https://limanovember.aero/images/icon.png
 // @author       thomfre
 // @match        https://www.safelogweb.com/*
