@@ -79,5 +79,32 @@ read whose names speak of milestones are read once more, on SafeLog's own site w
 that finds nothing either the panel asks to change a filter on the page so SafeLog reads them again. The script sends
 nothing anywhere else.
 
+## The medical to Hours (0.16)
+
+Hours keeps the medical now too (round 269: under **Medical** on its Certificates page,
+`https://hours.limanovember.aero/certificates`, beside the licences; the year wheel, Today and the currency chip read its
+days from there). On SafeLog's Medical tab the script takes the JSON SafeLog's own page fetches for it (the answer that
+says `existsAnyMedical` and lists the medicals; watched the same way as the milestones', and read once more when it was
+not seen, from the addresses the page read whose names speak of the medical) and shows a small panel, «Medical to
+Hours», above the milestones' when both are there, with:
+
+- **Send to Hours**: opens Hours' Certificates page with the medical in the address's fragment, `#safelog=<payload>`
+  (JSON, UTF-8, base64url without padding, as the milestones). Hours takes it out of the address at once, shows what
+  will change (new, changed, the same, in Hours but not in this import) and saves only on «Import».
+- **Copy for Hours**: the same text to the clipboard, for «Paste from SafeLog» under Medical on Certificates.
+
+The payload (version 1) is `{ v: 1, from: 'safelog', kind: 'medical', total, complete, medicals: [{ id, agency, type,
+received, examined, expires, classes: [{ symbol, caption, expires }] }] }`: SafeLog's id, the agency («EASA»), the type
+(«Class II»), the day it was received, the day of the examination, the expiry (SafeLog's, the latest of its classes')
+and each class it covers with its own day (SafeLog's `expirations`: a Class 2 medical with LAPL privileges has two).
+**Never SafeLog's `dateOfBirth`, its `summaryHtml`, the logos, the scans or anything else**: the reduction drops them
+before anything leaves the page, and the script keeps only the reduced medicals while the page is open. Only SafeLog's
+list is read (its timeline is one span over all of them). `complete` is true when the medicals are as many as SafeLog's
+`totalResults`; only then does Hours mark one it has that SafeLog no longer has (it never deletes it). The code that
+reduces SafeLog's JSON (`reduceSafelogMedicals` and the lines around it) is the same as Hours' `lib/medicals.js` between
+its two «shared with the Safelog script (medical)» lines, and uses `safelogDay`, `safelogText` and
+`encodeMilestonePayload` from the milestones' shared part: keep them the same. Since 0.16.0 the milestones' reading
+leaves the Medical tab's answer alone (it has a timeline and a list too).
+
 Checking a change: `node --check safelog-enhancements.userscript.js`, Prettier with Hours' settings, and Hours' node
-tests of the script (`r261t-safelog`, `r268m-milestones`).
+tests of the script (`r261t-safelog`, `r268m-milestones`, `r269m-medical`).
