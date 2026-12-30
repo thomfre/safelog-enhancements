@@ -106,5 +106,19 @@ its two «shared with the Safelog script (medical)» lines, and uses `safelogDay
 `encodeMilestonePayload` from the milestones' shared part: keep them the same. Since 0.16.0 the milestones' reading
 leaves the Medical tab's answer alone (it has a timeline and a list too).
 
+## TMS and Hours (`tms-and-hours.userscript.js`, a script of its own)
+
+For NLF's TMS (`https://tms.nlf.no`, and its development server `https://tmsdev.nlf.no`). Install it from
+[the file itself](https://raw.githubusercontent.com/thomfre/safelog-enhancements/main/tms-and-hours.userscript.js). It goes both ways:
+
+- **From the kneeboard to TMS.** Hours («Mark … in TMS», on Log the day and in the debrief) opens a lesson with the exercises ticked on the kneeboard in the address, after `#hours=`:
+  `{ v: 1, enrolment, lessons: [{ id, day, done: ['12.1', 'Utkikk'] }] }`, base64url. A small panel lists them, each with the lowest grade TMS asks for on that exercise (`min_grade`) chosen beforehand, to be changed or left out. Nothing is sent before «Set … in TMS», and an exercise
+  that has a grade is never changed: the lesson is read once more right before. Each grade is sent as TMS' own page does it (`POST /api/v1/enrolment/<n>/data`, one `setExerciseGrade` at a time); it stops at the first that fails, and what it says afterwards is what TMS then has.
+- **What is left, to Hours.** «Send what is left to Hours» opens `https://hours.limanovember.aero/students/from-tms#<list>`: `{ v: 1, site, enrolment, lessons: [{ id, done, left, day }], untouched }`, where `left` is the numbers of the exercises TMS does not have as passed (never those without a
+  number, the optional ones or those brought along from another lesson). Hours shows it, and saves only when asked to. **No grade, no comment, no name and nothing else about the student** is in it, and Hours refuses a list that has more in it.
+
+The part of an address after `#` never reaches a server, and the script takes it out at once. What Hours handed over is kept in the tab's `sessionStorage` for an hour, in case TMS asks for a login; of TMS' answers nothing is kept. The shapes are Hours' `lib/tmsHand.js` and `lib/tmsLeft.js`: change
+them together. Tried by Hours' node test `r352-tms-script`, against a made-up TMS.
+
 Checking a change: `node --check safelog-enhancements.userscript.js`, Prettier with Hours' settings, and Hours' node
 tests of the script (`r261t-safelog`, `r268m-milestones`, `r269m-medical`).
